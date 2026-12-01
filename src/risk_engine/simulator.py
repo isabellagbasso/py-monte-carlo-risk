@@ -12,34 +12,63 @@ def simulate_portfolio_gbm(
     """
     Simulate correlated multi-asset portfolio paths using Geometric Brownian Motion
     and Cholesky decomposition.
-
-    Returns an array of shape (n_sims, days + 1) representing portfolio values.
     """
     rng = np.random.default_rng(seed)
     n_assets = len(weights)
 
-    # Cholesky decomposition to correlate independent standard normal draws
     chol = np.linalg.cholesky(cov_matrix)
-
-    # Generate independent standard normal shocks: shape (n_sims, days, n_assets)
     z = rng.standard_normal((n_sims, days, n_assets))
-
-    # Apply correlation structure: correlated_z = z @ chol.T
     correlated_z = z @ chol.T
 
-    # Daily drift and diffusion under GBM
     dt = 1.0 / 252.0
     variances = np.diag(cov_matrix)
     drift = (mean_returns - 0.5 * variances) * dt
     diffusion = correlated_z * np.sqrt(dt)
 
-    # Simulated daily asset log-returns -> simple returns
     daily_asset_returns = np.exp(drift + diffusion) - 1.0
-
-    # Weighted portfolio daily returns: shape (n_sims, days)
     portfolio_daily_returns = daily_asset_returns @ weights
 
-    # Compound returns into portfolio value paths
+    portfolio_paths = np.zeros((n_sims, days + 1))
+    portfolio_paths[:, 0] = initial_value
+    portfolio_paths[:, 1:] = initial_value * np.cumprod(1.0 + portfolio_daily_returns, axis=1)
+
+    return portfolio_paths
+
+def simulate_portfolio_student_t(
+    weights: np.ndarray,
+    mean_returns: np.ndarray,
+    cov_matrix: np.ndarray,
+    df: float = 4.0,
+    initial_value: float = 100_000.0,
+    days: int = 252,
+    n_sims: int = 10_000,
+    seed: int = 42,
+) -> np.ndarray:
+    """
+    Simulate correlated fat-tailed portfolio paths using a Multivariate Student-t
+    distribution (scale-mixture of normals) to capture tail risk and crash clustering.
+    """
+    if df <= 2.0:
+        raise ValueError("Degrees of freedom (df) must be > 2 for finite variance.")
+
+    rng = np.random.default_rng(seed)
+    n_assets = len(weights)
+
+    scale_matrix = cov_matrix * ((df - 2.0) / df)
+    chol = np.linalg.cholesky(scale_matrix)
+
+    z = rng.standard_normal((n_sims, days, n_assets)) @ chol.T
+    chi2_draws = rng.chisquare(df, size=(n_sims, days, 1)) / df
+    t_shocks = z / np.sqrt(chi2_draws)
+
+    dt = 1.0 / 252.0
+    variances = np.diag(cov_matrix)
+    drift = (mean_returns - 0.5 * variances) * dt
+    diffusion = t_shocks * np.sqrt(dt)
+
+    daily_asset_returns = np.exp(drift + diffusion) - 1.0
+    portfolio_daily_returns = daily_asset_returns @ weights
+
     portfolio_paths = np.zeros((n_sims, days + 1))
     portfolio_paths[:, 0] = initial_value
     portfolio_paths[:, 1:] = initial_value * np.cumprod(1.0 + portfolio_daily_returns, axis=1)
